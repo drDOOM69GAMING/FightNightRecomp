@@ -3,3 +3,5 @@
 /assets/*.ttf
 /assets/*.png
 /assets/*.rgba
+__pycache__/
+*.pyc
