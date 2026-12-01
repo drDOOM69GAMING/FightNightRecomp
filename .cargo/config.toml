@@ -1,0 +1,2 @@
+[env]
+FNR3_PAYLOAD_DIR = { value = "payload", relative = true }

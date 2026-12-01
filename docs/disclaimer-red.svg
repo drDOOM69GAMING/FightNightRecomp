@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="150" viewBox="0 0 960 150">
+  <rect width="960" height="150" rx="8" fill="#b3261e"/>
+  <text x="480" y="48" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="32" font-weight="700" text-anchor="middle">NO ROMS. NO ROM DOWNLOADS. NO DUMPED ASSETS.</text>
+  <text x="480" y="94" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="24" text-anchor="middle">Launcher source code only. You supply your own game copy, ISO, data and payload.</text>
+  <text x="480" y="128" fill="#ffd7d4" font-family="Arial, Helvetica, sans-serif" font-size="20" text-anchor="middle">Based on the original project by djultra64. No recomp work is claimed here.</text>
+</svg>

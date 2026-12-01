@@ -1,0 +1,5 @@
+/target
+/payload
+/assets/*.ttf
+/assets/*.png
+/assets/*.rgba

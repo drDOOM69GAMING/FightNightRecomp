@@ -1,0 +1,19 @@
+[package]
+name = "fnr3-launcher"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+eframe = "=0.29.1"
+egui = "=0.29.1"
+rfd = "0.14.1"
+sha2 = "0.10.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8.2"
+dirs = "6.0.0"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true

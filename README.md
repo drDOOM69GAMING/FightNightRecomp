@@ -2,6 +2,10 @@
 
 **CachyOS Edition**
 
+![No ROMs or dumped assets](docs/disclaimer-red.svg)
+
+<span style="color:#d32f2f">**Disclaimer: We do not share ROMs, provide ROM downloads, or provide assets dumped from ROMs. This repository contains launcher code only, based on djultra64's original project. You must supply your own game copy, ISO, game data, UI assets and recomp payload.**</span>
+
 This is a simple launcher for the original [Fight Night Round 3 Recomp](https://github.com/djultra64/Fight-Night-Round-3-Recomp) by [djultra64](https://github.com/djultra64). The recomp, patches and game work are theirs. This repo only wraps that work in one Rust GUI launcher so it is easier to set up and play on CachyOS Linux.
 
 No recomp work is claimed here. Please star and support the [original project](https://github.com/djultra64/Fight-Night-Round-3-Recomp).
@@ -38,6 +42,28 @@ Steam Deck should be similar to CachyOS, but it has not been tested by this proj
 4. Pick your ISO and game data folder, save settings, then start the game.
 
 The launcher does not download game data. No full game data, ISO or XEX is included.
+
+## Build from source
+
+The source tree contains launcher code only. Game assets, ISO files and the original recomp payload are not included.
+
+1. Download the Linux recomp package from the original project and extract it.
+2. Put its files in `payload/` at the repo root, or set `FNR3_PAYLOAD_DIR` to that folder.
+3. Supply your own UI assets and generate the raw background:
+
+   ```bash
+   python3 tools/prepare_assets.py /path/to/EA05_Body.ttf /path/to/EA05_Title.ttf /path/to/background.png
+   ```
+
+   Pillow is required for PNG conversion.
+
+4. Build:
+
+   ```bash
+   cargo build --release
+   ```
+
+The build reads `payload/` through `.cargo/config.toml`. Nothing is downloaded by this repo.
 
 ## Credit and license
 
