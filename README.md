@@ -70,3 +70,5 @@ The build reads `payload/` through `.cargo/config.toml`. Nothing is downloaded b
 Original recomp project and code: [djultra64](https://github.com/djultra64), BSD-3-Clause. This launcher wrapper is also BSD-3-Clause. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Fight Night Round 3 and its assets belong to their rights holders. This project is not affiliated with or endorsed by EA or 2K.
+
+[![Watch 2 hours of gameplay on YouTube](https://img.youtube.com/vi/vxsfMDVzeBA/hqdefault.jpg)](https://youtu.be/vxsfMDVzeBA)
