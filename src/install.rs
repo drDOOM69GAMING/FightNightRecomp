@@ -403,7 +403,7 @@ pub fn launch_game(
     let mut attempt = 0u32;
     loop {
         attempt += 1;
-        crate::settings::force_safe_settings(&paths.user_data)?;
+        crate::settings::force_safe_settings(&paths.user_data, crate::update::fps60_unlocked())?;
         let log_dir = paths
             .user_data
             .join("logs")

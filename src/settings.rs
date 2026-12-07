@@ -7,12 +7,14 @@ pub const RESOLUTIONS: [&str; 1] = ["720p"];
 pub const FXAA: [&str; 2] = ["none", "fxaa"];
 pub const FILTERS: [&str; 4] = ["original", "1x", "2x", "4x"];
 pub const FAMILIES: [&str; 4] = ["auto", "xbox", "playstation", "switch"];
+pub const FRAME_RATES: [&str; 2] = ["30", "60"];
 pub const FIXED_FRAME_RATE: u32 = 30;
 
 /// Rewrite the port settings with only supported values before every launch.
-/// This keeps an in-game 60 FPS selection, an unsupported resolution, the
-/// broken extreme FXAA mode, or filtering above 4x from surviving a restart.
-pub fn force_safe_settings(user_data: &Path) -> Result<(), String> {
+/// This keeps an unsupported resolution, broken extreme FXAA mode, or
+/// filtering above 4x from surviving a restart. 60 FPS is only kept when the
+/// launcher capability check has marked it unlocked.
+pub fn force_safe_settings(user_data: &Path, allow_60fps: bool) -> Result<(), String> {
     let path = user_data.join("port-settings.toml");
     let text = fs::read_to_string(&path).unwrap_or_default();
 
@@ -22,11 +24,14 @@ pub fn force_safe_settings(user_data: &Path) -> Result<(), String> {
     let filter = value_string(&text, "fnr3_texture_filter")
         .filter(|v| FILTERS.contains(&v.as_str()))
         .unwrap_or_else(|| "4x".into());
+    let frame_rate = value_string(&text, "fnr3_frame_rate")
+        .filter(|v| allow_60fps && FRAME_RATES.contains(&v.as_str()))
+        .unwrap_or_else(|| FIXED_FRAME_RATE.to_string());
     let replacements = [
         ("fnr3_resolution", RESOLUTIONS[0].to_string()),
         ("fnr3_fxaa", fxaa),
         ("fnr3_texture_filter", filter),
-        ("fnr3_frame_rate", FIXED_FRAME_RATE.to_string()),
+        ("fnr3_frame_rate", frame_rate),
     ];
     let mut seen = [false; 4];
     let mut output = String::new();
@@ -81,6 +86,7 @@ pub struct Settings {
     pub resolution: String,
     pub fxaa: String,
     pub texture_filter: String,
+    pub frame_rate: String,
     pub fullscreen: bool,
     pub input_family: String,
     pub bindings: Vec<u8>,
@@ -99,6 +105,7 @@ impl Default for Settings {
             resolution: "720p".into(),
             fxaa: "none".into(),
             texture_filter: "4x".into(),
+            frame_rate: "30".into(),
             fullscreen: true,
             input_family: "auto".into(),
             bindings: (0..14).collect(),
@@ -165,6 +172,11 @@ impl Settings {
                     s.texture_filter = v;
                 }
             }
+            if let Some(v) = value_string(&text, "fnr3_frame_rate") {
+                if FRAME_RATES.contains(&v.as_str()) {
+                    s.frame_rate = v;
+                }
+            }
             if let Some(v) = value_bool(&text, "fnr3_fullscreen") {
                 s.fullscreen = v;
             }
@@ -215,6 +227,7 @@ impl Settings {
             .map(|b| b.to_string())
             .collect::<Vec<_>>()
             .join(",");
+        let frame_rate = if FRAME_RATES.contains(&self.frame_rate.as_str()) { self.frame_rate.as_str() } else { "30" };
         let port = format!(
             "# Fight Night Round 3 port settings. Work: djultra64.\n\
              fnr3_resolution = \"{}\"\n\
@@ -228,7 +241,7 @@ impl Settings {
             self.fxaa,
             self.texture_filter,
             self.fullscreen,
-            FIXED_FRAME_RATE,
+            frame_rate,
             self.input_family,
             bindings
         );
@@ -305,7 +318,7 @@ mod tests {
         )
         .unwrap();
 
-        force_safe_settings(&dir).unwrap();
+        force_safe_settings(&dir, false).unwrap();
         let text = fs::read_to_string(dir.join("port-settings.toml")).unwrap();
         assert!(text.contains("fnr3_resolution = \"720p\""));
         assert!(text.contains("fnr3_fxaa = \"none\""));
@@ -315,10 +328,22 @@ mod tests {
         assert!(!text.contains("16x"));
         assert!(!text.contains("60"));
 
+        // When 60 FPS is unlocked by the main release signal, a saved 60 FPS
+        // setting is preserved (it is not auto-forced on).
+        fs::write(
+            dir.join("port-settings.toml"),
+            "fnr3_resolution = \"720p\"\nfnr3_fxaa = \"none\"\nfnr3_texture_filter = \"4x\"\nfnr3_frame_rate = \"60\"\n",
+        )
+        .unwrap();
+        force_safe_settings(&dir, true).unwrap();
+        let text = fs::read_to_string(dir.join("port-settings.toml")).unwrap();
+        assert!(text.contains("fnr3_frame_rate = \"60\""));
+
         let loaded = Settings::load(&dir);
         assert_eq!(loaded.resolution, "720p");
         assert_eq!(loaded.fxaa, "none");
         assert_eq!(loaded.texture_filter, "4x");
+        assert_eq!(loaded.frame_rate, "60");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

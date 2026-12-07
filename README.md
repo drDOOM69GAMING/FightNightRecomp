@@ -19,6 +19,9 @@ No recomp work is claimed here. Please star and support the [original project](h
 - Saves graphics, controls and folder settings
 - Locks play to 720p and 30 FPS, with original, 1x, 2x or 4x filtering and optional FXAA
 - Sets X11, disables the RenderDoc capture layer and auto hides the cursor when the game runs
+- Checks GitHub releases for launcher updates and can download/apply the update from the GUI
+- Includes safe save tools: automatic backup before cheats, backup restore, and a save snapshot/diff helper
+- Includes a money cheat (no ratings cheat): Xbox 360 MC02 career/profile saves (confirmed layout + MC02 rehash) and PS3/RPCS3 raw `PROFILES` saves
 - Keeps saves, settings, logs and caches outside the executable
 
 ## What you need

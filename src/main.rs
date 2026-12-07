@@ -1,14 +1,17 @@
 //! Rust GUI launcher for the Fight Night Round 3 Xbox 360 recomp. Work: djultra64.
 
+mod cheats;
 mod hotkey;
 mod install;
 mod payload;
 mod settings;
+mod update;
 
 use eframe::egui;
 use install::{extract_payload, install_iso, launch_game, default_user_data, Paths, Shared};
 use settings::{Settings, ACTION_NAMES, FAMILIES, FIXED_FRAME_RATE, FILTERS, FXAA, RESOLUTIONS};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const FNR3_BODY_TTF: &[u8] = include_bytes!("../assets/fnr3_body.ttf");
@@ -189,6 +192,24 @@ fn menu_button(ui: &mut egui::Ui, label: &str, selected: bool, width: f32) -> bo
     ui.add(button).clicked()
 }
 
+#[derive(Clone, Debug, Default)]
+struct UpdateState {
+    checking: bool,
+    available: Option<update::UpdateInfo>,
+    message: Option<String>,
+    error: Option<String>,
+    installing: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CheatState {
+    message: Option<String>,
+    error: Option<String>,
+    selected_backup: Option<usize>,
+    selected_save: Option<usize>,
+    diff_text: Option<String>,
+}
+
 struct LauncherApp {
     settings: Settings,
     shared: Shared,
@@ -196,6 +217,8 @@ struct LauncherApp {
     data_text: String,
     tab: MenuTab,
     background: Option<egui::TextureHandle>,
+    update: Arc<Mutex<UpdateState>>,
+    cheats: CheatState,
 }
 
 impl LauncherApp {
@@ -216,14 +239,86 @@ impl LauncherApp {
             .unwrap_or(&paths.game_data)
             .to_string_lossy()
             .to_string();
-        Self {
+        let app = Self {
             settings,
             shared: Shared::new(),
             iso_text,
             data_text,
             tab: MenuTab::Game,
             background: None,
+            update: Arc::new(Mutex::new(UpdateState::default())),
+            cheats: CheatState::default(),
+        };
+        app.check_for_update(false);
+        app
+    }
+
+    fn check_for_update(&self, manual: bool) {
+        let update = self.update.clone();
+        if let Ok(mut st) = update.lock() {
+            if st.checking || st.installing { return; }
+            st.checking = true;
+            st.error = None;
+            if manual { st.message = Some("Checking for updates...".into()); }
         }
+        std::thread::spawn(move || {
+            let result = update::check_latest();
+            if let Ok(mut st) = update.lock() {
+                st.checking = false;
+                match result {
+                    Ok(Some(info)) => {
+                        st.message = Some(format!("Update available: {}", info.tag));
+                        st.error = None;
+                        st.available = Some(info);
+                    }
+                    Ok(None) => {
+                        st.available = None;
+                        st.message = if manual { Some("You have the latest version.".into()) } else { st.message.clone() };
+                        st.error = None;
+                    }
+                    Err(err) => {
+                        st.error = Some(err);
+                        if manual { st.message = None; }
+                    }
+                }
+            }
+        });
+    }
+
+    fn install_update(&self) {
+        let info = {
+            let Ok(st) = self.update.lock() else { return; };
+            st.available.clone()
+        };
+        let Some(info) = info else { return; };
+        let update = self.update.clone();
+        let shared = self.shared.clone();
+        if let Ok(mut st) = update.lock() {
+            if st.installing { return; }
+            st.installing = true;
+            st.error = None;
+            st.message = Some(format!("Downloading {}...", info.tag));
+        }
+        std::thread::spawn(move || {
+            let tmp = std::env::temp_dir().join(format!("fnr3-launcher-{}", info.tag));
+            let result = update::download_update(&info, &tmp).and_then(|_| update::apply_update(&tmp));
+            match result {
+                Ok(()) => {
+                    if let Ok(mut st) = update.lock() {
+                        st.message = Some("Update downloaded. Restarting...".into());
+                    }
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    if let Ok(mut st) = update.lock() {
+                        st.installing = false;
+                        st.error = Some(err);
+                        st.message = None;
+                    }
+                    shared.fail("Update failed.".to_string());
+                }
+            }
+        });
     }
 
     fn sync_paths_from_text(&mut self) {
@@ -249,9 +344,175 @@ impl LauncherApp {
     fn open_folder(path: PathBuf) {
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     }
-}
 
-impl eframe::App for LauncherApp {
+
+
+    fn run_max_money_cheat_for_selected(&mut self, saves: &[cheats::SaveFile]) {
+        self.cheats.message = None;
+        self.cheats.error = None;
+        let Some(index) = self.cheats.selected_save else {
+            self.cheats.error = Some("Select a save file first (or use the NIX-only button).".into());
+            return;
+        };
+        let Some(save) = saves.get(index) else {
+            self.cheats.error = Some("Selected save no longer exists.".into());
+            return;
+        };
+        match cheats::max_career_money(&save.path) {
+            Ok(result) => {
+                self.cheats.message = Some(format!(
+                    "Set career money from {} to {} at 0x{:X} in {}. Backup: {}",
+                    result.old_value,
+                    result.new_value,
+                    result.offset,
+                    save.path.display(),
+                    result.backup.display()
+                ));
+            }
+            Err(err) => self.cheats.error = Some(err),
+        }
+    }
+
+    fn run_max_money_cheat_auto_career(&mut self) {
+        self.cheats.message = None;
+        self.cheats.error = None;
+        let saves = cheats::find_save_files();
+        // Auto-detect career save (any boxer name): prefer selected MC02 non-profile save,
+        // else largest MC02 non-profile save.
+        let selected = self.cheats.selected_save.and_then(|i| saves.get(i).cloned());
+        let save = selected
+            .filter(|s| s.name != "EA SPORTS FN 3")
+            .or_else(|| {
+                saves.into_iter()
+                    .filter(|s| s.name != "EA SPORTS FN 3" && s.name != "PROFILES")
+                    .max_by_key(|s| s.size)
+            });
+        let Some(save) = save else {
+            self.cheats.error = Some("No career save found. Create/load a career boxer save first.".into());
+            return;
+        };
+        match cheats::max_career_money(&save.path) {
+            Ok(result) => {
+                self.cheats.message = Some(format!(
+                    "Set career money from {} to {} at 0x{:X} in {}. Backup: {}",
+                    result.old_value,
+                    result.new_value,
+                    result.offset,
+                    save.path.display(),
+                    result.backup.display()
+                ));
+            }
+            Err(err) => self.cheats.error = Some(err),
+        }
+    }
+
+    fn run_restore_backup(&mut self, backups: &[cheats::BackupEntry]) {
+        self.cheats.message = None;
+        self.cheats.error = None;
+        let Some(index) = self.cheats.selected_backup else {
+            self.cheats.error = Some("Select a backup to restore first.".into());
+            return;
+        };
+        let Some(entry) = backups.get(index) else {
+            self.cheats.error = Some("Selected backup no longer exists. Re-open the tab or pick another backup.".into());
+            return;
+        };
+        match cheats::restore_backup(entry) {
+            Ok(()) => {
+                self.cheats.message = Some(format!(
+                    "Restored {} from backup {}",
+                    entry.original_path.display(),
+                    entry.backup_path.display()
+                ));
+            }
+            Err(err) => self.cheats.error = Some(err),
+        }
+    }
+
+    fn run_restore_latest(&mut self, save_name: &str) {
+        self.cheats.message = None;
+        self.cheats.error = None;
+        let backups = cheats::list_backups();
+        let entry = backups.into_iter().find(|b| b.backup_path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == save_name || n.starts_with(&format!("{save_name}."))));
+        let Some(entry) = entry else {
+            self.cheats.error = Some(format!("No backup found for {save_name}. Put a backup in the save's backups/ folder."));
+            return;
+        };
+        match cheats::restore_backup(&entry) {
+            Ok(()) => {
+                self.cheats.message = Some(format!(
+                    "Restored backup {} -> {}",
+                    entry.backup_path.display(),
+                    entry.original_path.display()
+                ));
+            }
+            Err(err) => self.cheats.error = Some(err),
+        }
+    }
+
+    fn run_snapshot_save(&mut self, saves: &[cheats::SaveFile]) {
+        self.cheats.message = None;
+        self.cheats.error = None;
+        self.cheats.diff_text = None;
+        let Some(index) = self.cheats.selected_save else {
+            self.cheats.error = Some("Select a save file first.".into());
+            return;
+        };
+        let Some(save) = saves.get(index) else {
+            self.cheats.error = Some("Selected save no longer exists.".into());
+            return;
+        };
+        match cheats::snapshot_save(&save.path) {
+            Ok(p) => self.cheats.message = Some(format!("Snapshot saved: {}", p.display())),
+            Err(err) => self.cheats.error = Some(err),
+        }
+    }
+
+    fn run_diff_save(&mut self, saves: &[cheats::SaveFile]) {
+        self.cheats.message = None;
+        self.cheats.error = None;
+        let Some(index) = self.cheats.selected_save else {
+            self.cheats.error = Some("Select a save file first.".into());
+            return;
+        };
+        let Some(save) = saves.get(index) else {
+            self.cheats.error = Some("Selected save no longer exists.".into());
+            return;
+        };
+        let snapshots = cheats::list_snapshots_for(&save.path);
+        let Some(snap) = snapshots.first() else {
+            self.cheats.error = Some("No snapshot found for this save. Click 'Snapshot selected save' before making an in-game change.".into());
+            return;
+        };
+        match cheats::diff_snapshot(snap, &save.path, 64) {
+            Ok(diffs) => {
+                if diffs.is_empty() {
+                    self.cheats.diff_text = Some("No differences (save is identical to snapshot).".into());
+                } else {
+                    let mut lines = Vec::new();
+                    lines.push(format!("Snapshot: {}", snap.display()));
+                    lines.push(format!("Current:  {}", save.path.display()));
+                    lines.push(format!("Changed regions: {}", diffs.len()));
+                    for d in &diffs {
+                        let before = d.before.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
+                        let after = d.after.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
+                        lines.push(format!("@0x{:X} ({} bytes)", d.offset, d.before.len().max(d.after.len())));
+                        lines.push(format!("  before: {}", before));
+                        lines.push(format!("  after:  {}", after));
+                        if d.before.len() == 4 && d.after.len() == 4 {
+                            let bv = u32::from_be_bytes([d.before[0],d.before[1],d.before[2],d.before[3]]);
+                            let av = u32::from_be_bytes([d.after[0],d.after[1],d.after[2],d.after[3]]);
+                            lines.push(format!("  BE u32: {} -> {}", bv, av));
+                        }
+                    }
+                    self.cheats.diff_text = Some(lines.join("\n"));
+                }
+                self.cheats.message = Some("Diff complete.".into());
+            }
+            Err(err) => self.cheats.error = Some(err),
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let runtime = self
             .shared
@@ -347,6 +608,44 @@ impl eframe::App for LauncherApp {
                         );
                     });
                 });
+                {
+                    let (checking, installing, available, msg, err) = {
+                        let st = self.update.lock().unwrap();
+                        (st.checking, st.installing, st.available.clone(), st.message.clone(), st.error.clone())
+                    };
+                    if available.is_some() || msg.is_some() || err.is_some() || checking || installing {
+                        ui.horizontal(|ui| {
+                            if let Some(info) = &available {
+                                ui.colored_label(FNR3_GOLD, format!("Update available: {} (current v{})", info.tag, env!("CARGO_PKG_VERSION")));
+                                if ui.add_enabled(!installing && !runtime.busy && !runtime.game_running, egui::Button::new("Update now")).clicked() {
+                                    self.install_update();
+                                }
+                                if ui.small_button("Release page").clicked() {
+                                    let _ = std::process::Command::new("xdg-open").arg(&info.url).spawn();
+                                }
+                            } else if checking {
+                                ui.label(egui::RichText::new("Checking for updates...").size(11.0).color(FNR3_TEXT));
+                            }
+                            if let Some(msg) = &msg {
+                                if available.is_none() { ui.label(egui::RichText::new(msg).size(11.0).color(FNR3_TEXT)); }
+                            }
+                            if let Some(err) = &err {
+                                ui.colored_label(egui::Color32::from_rgb(0xE1, 0x55, 0x3C), err);
+                            }
+                            if !checking && !installing && available.is_none() {
+                                if ui.small_button("Check for updates").clicked() {
+                                    self.check_for_update(true);
+                                }
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Check for updates").clicked() {
+                                self.check_for_update(true);
+                            }
+                        });
+                    }
+                }
                 if runtime.busy {
                     ui.add(
                         egui::ProgressBar::new(runtime.progress.clamp(0.0, 1.0))
@@ -493,7 +792,21 @@ impl eframe::App for LauncherApp {
                                             ui.end_row();
 
                                             ui.label("Frame rate");
-                                            ui.label(format!("{FIXED_FRAME_RATE} FPS (60 FPS mode disabled)"));
+                                            {
+                                                let unlocked = update::fps60_unlocked();
+                                                if unlocked {
+                                                    egui::ComboBox::from_id_salt("frame_rate")
+                                                        .selected_text(format!("{} FPS", self.settings.frame_rate))
+                                                        .show_ui(ui, |ui| {
+                                                            for option in settings::FRAME_RATES {
+                                                                ui.selectable_value(&mut self.settings.frame_rate, option.to_string(), format!("{option} FPS"));
+                                                            }
+                                                        });
+                                                } else {
+                                                    ui.label(format!("{FIXED_FRAME_RATE} FPS (60 FPS locked until main release marks it fixed)"));
+                                                    self.settings.frame_rate = "30".into();
+                                                }
+                                            }
                                             ui.end_row();
 
                                             ui.label("FXAA");
@@ -591,6 +904,89 @@ impl eframe::App for LauncherApp {
                                         "Auto-hide mouse cursor after 2 seconds idle",
                                     );
                                     ui.small("Python 3.12+ is still used for the project's verified asset preparation.");
+
+                                    subheading(ui, "CAREER CHEATS (EXPERIMENTAL)");
+                                    ui.small("Edits local FNR3 saves. Close the game before using. Always keep a backup.");
+ui.small("Money cheat only (stable). Works with any save name/profile (save picker scans MC02 files). Xbox 360 MC02: money supported using confirmed layout (career MC02 @0x1A8, profile MC02 @0x168) + MC02 rehash + backup. PS3/RPCS3 raw PROFILES: money supported (confirmed offset).");
+                                    if ui.button("Max career money (selected save / any profile name)").clicked() {
+                                        let saves = cheats::find_save_files();
+                                        self.run_max_money_cheat_for_selected(&saves);
+                                    }
+                                    if ui.button("Max career money (auto-detect career save)").clicked() {
+                                        self.run_max_money_cheat_auto_career();
+                                    }
+                                    ui.small("Use Restore selected backup to undo a bad edit. Backups are also made automatically before edits.");
+                                    let backups = cheats::list_backups();
+                                    ui.small(format!("Backups found: {}", backups.len()));
+                                    if ui.button("Restore latest NIX backup").clicked() {
+                                        self.run_restore_latest("NIX");
+                                    }
+                                    if ui.button("Restore latest EA SPORTS FN 3 backup").clicked() {
+                                        self.run_restore_latest("EA SPORTS FN 3");
+                                    }
+                                    if ui.button("Restore latest PROFILES backup").clicked() {
+                                        self.run_restore_latest("PROFILES");
+                                    }
+                                    egui::ComboBox::from_id_salt("backup_select")
+                                        .selected_text(self.cheats.selected_backup
+                                            .and_then(|i| backups.get(i))
+                                            .and_then(|b| b.backup_path.file_name().and_then(|n| n.to_str()))
+                                            .unwrap_or("Select backup"))
+                                        .show_ui(ui, |ui| {
+                                            for (i, b) in backups.iter().enumerate() {
+                                                let label = b.backup_path.file_name().and_then(|n| n.to_str()).unwrap_or("backup");
+                                                if ui.selectable_label(self.cheats.selected_backup == Some(i), label).clicked() {
+                                                    self.cheats.selected_backup = Some(i);
+                                                }
+                                            }
+                                        });
+                                    if ui.button("Restore selected backup").clicked() {
+                                        self.run_restore_backup(&backups);
+                                    }
+                                    ui.small("Restore copies the selected backup over the current save (and makes a safety backup of the current file first).");
+
+                                    ui.add_space(8.0);
+                                    subheading(ui, "SAVE DIFF (for finding real Xbox offsets)");
+                                    ui.small("No Xenia needed: 1) select save 2) Snapshot 3) change ONE thing in-game and save 4) Diff. Send me the diff text.");
+                                    let saves = cheats::find_save_files();
+                                    egui::ComboBox::from_id_salt("save_select_diff")
+                                        .selected_text(self.cheats.selected_save
+                                            .and_then(|i| saves.get(i))
+                                            .map(|s| format!("{} ({})", s.name, s.path.display()))
+                                            .unwrap_or_else(|| "Select save file".to_string()))
+                                        .show_ui(ui, |ui| {
+                                            for (i, save) in saves.iter().enumerate() {
+                                                let label = format!("{} ({})", save.name, save.path.display());
+                                                if ui.selectable_label(self.cheats.selected_save == Some(i), label).clicked() {
+                                                    self.cheats.selected_save = Some(i);
+                                                }
+                                            }
+                                        });
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Snapshot selected save").clicked() {
+                                            self.run_snapshot_save(&saves);
+                                        }
+                                        if ui.button("Diff selected save vs snapshot").clicked() {
+                                            self.run_diff_save(&saves);
+                                        }
+                                    });
+                                    if let Some(diff) = &self.cheats.diff_text {
+                                        ui.add_space(4.0);
+                                        egui::ScrollArea::vertical().max_height(180.0).id_salt("diff_scroll").show(ui, |ui| {
+                                            ui.add(egui::TextEdit::multiline(&mut diff.as_str()).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                                        });
+                                        ui.small("Tip: copy this text and send it to me.");
+                                    }
+
+                                    if let Some(msg) = &self.cheats.message {
+                                        ui.colored_label(FNR3_GOLD, msg);
+                                    }
+                                    if let Some(err) = &self.cheats.error {
+                                        ui.colored_label(egui::Color32::from_rgb(0xE1, 0x55, 0x3C), err);
+                                    }
+                                    if ui.button("Open save folder").clicked() {
+                                        Self::open_folder(cheats::default_save_root().join("B13EBABEBABEBABE"));
+                                    }
                                 }
                             }
                         });
@@ -639,6 +1035,12 @@ impl eframe::App for LauncherApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save();
         self.shared.kill_children();
+    }
+}
+
+impl eframe::App for LauncherApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        LauncherApp::update(self, ctx, frame);
     }
 }
 
